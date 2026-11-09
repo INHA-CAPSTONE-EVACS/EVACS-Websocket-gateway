@@ -1,0 +1,16 @@
+name: evacs-ws
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: evacs_redis_dev
+    # 호스트 63790 -> 컨테이너 6379. 6379/6400(aideep)과 충돌 회피
+    ports:
+      - '6401:6379'
+    # 테스트용이므로 영속화 없음. 컨테이너를 지우면 데이터도 사라진다
+    command: ['redis-server', '--save', '', '--appendonly', 'no']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 3s
+      timeout: 2s
+      retries: 10
