@@ -1,0 +1,16 @@
+name: evacs-ws-app
+
+services:
+  app:
+  
+    image: seoki/evacs-ws
+    container_name: evacs_ws_server
+    network_mode: host
+
+    env_file:
+      - ../.env
+    environment:
+      NODE_ENV: production
+    restart: unless-stopped
+    # Dockerfile HEALTHCHECK(PORT TCP 연결)을 그대로 사용한다
+    stop_grace_period: 15s

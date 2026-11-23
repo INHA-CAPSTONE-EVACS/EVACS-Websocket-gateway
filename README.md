@@ -118,11 +118,25 @@ redis-cli -p 63790 XADD evacs:stream:yield-alert '*' payload \
 
 ## 실행
 
+로컬(소스 직접 실행):
+
 ```sh
-docker compose -f docker/compose.yml up -d --wait
+docker compose -f docker/compose.yml up -d --wait   # Redis (호스트 6401)
 npm install
-npm run build && PORT=8080 REDIS_PORT=63790 npm start
+npm run build && npm start                          # .env의 PORT/REDIS_* 사용
 ```
+
+컨테이너로:
+
+```sh
+docker compose -f docker/compose.yml     up -d --wait    # Redis
+docker compose -f docker/compose.app.yml up -d --build    # 앱
+```
+
+앱 컨테이너는 `network_mode: host`라 포트 매핑이 없다. `PORT`가 호스트에 직접 바인딩되고
+`REDIS_HOST=127.0.0.1`로 호스트의 Redis에 붙으므로 `.env`를 그대로 주입하면 된다.
+Docker Desktop(macOS/Windows)에서는 Settings > Resources > Network의 호스트 네트워킹을
+켜야 하고, 그때도 호스트가 아니라 내부 VM의 네트워크 namespace를 공유한다.
 
 ## 테스트
 
