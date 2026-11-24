@@ -1,3 +1,5 @@
+import { hostname } from 'node:os';
+
 /**
  * 환경 변수를 한곳에서 읽어 타입이 있는 설정 객체로 만든다.
  *
@@ -18,6 +20,14 @@ function int(value: string | undefined, fallback: number): number {
   const parsed = Number(str(value, String(fallback)));
   if (!Number.isFinite(parsed)) {
     throw new Error(`숫자 환경 변수에 잘못된 값: "${value}"`);
+  }
+  return parsed;
+}
+
+function positiveInt(value: string | undefined, fallback: number): number {
+  const parsed = int(value, fallback);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`양의 안전한 정수 환경 변수에 잘못된 값: "${value}"`);
   }
   return parsed;
 }
@@ -50,10 +60,26 @@ export interface AppConfig {
   subscriber: {
     autostart: boolean;
   };
+  route: {
+    stream: string;
+    group: string;
+    consumerName: string;
+    blockMs: number;
+    claimIdleMs: number;
+    autostart: boolean;
+    stateKey: string;
+    receiptKey: string;
+    commandTimeoutMs: number;
+  };
 }
 
 export function configuration(): AppConfig {
   const env = process.env;
+  const claimIdleMs = positiveInt(env.EVACS_ROUTE_UPDATE_CLAIM_IDLE_MS, 30000);
+  const commandTimeoutMs = positiveInt(env.EVACS_ROUTE_UPDATE_COMMAND_TIMEOUT_MS, 5000);
+  if (claimIdleMs <= commandTimeoutMs) {
+    throw new Error('EVACS_ROUTE_UPDATE_CLAIM_IDLE_MS must exceed EVACS_ROUTE_UPDATE_COMMAND_TIMEOUT_MS');
+  }
   return {
     port: int(env.PORT, 8080),
     redis: {
@@ -72,6 +98,17 @@ export function configuration(): AppConfig {
     },
     subscriber: {
       autostart: bool(env.EVACS_SUBSCRIBER_AUTOSTART, true),
+    },
+    route: {
+      stream: str(env.EVACS_ROUTE_UPDATE_STREAM, 'stream:evacs_route:update'),
+      group: str(env.EVACS_ROUTE_UPDATE_GROUP, 'ws-gateway-route'),
+      consumerName: str(env.EVACS_ROUTE_UPDATE_CONSUMER_NAME, `ws-route-${hostname()}-${process.pid}`),
+      blockMs: positiveInt(env.EVACS_ROUTE_UPDATE_BLOCK_MS, 5000),
+      claimIdleMs,
+      autostart: bool(env.EVACS_ROUTE_UPDATE_AUTOSTART, false),
+      stateKey: str(env.EVACS_ROUTE_UPDATE_STATE_KEY, 'evacs:route:state'),
+      receiptKey: str(env.EVACS_ROUTE_UPDATE_RECEIPT_KEY, 'evacs:route:receipt'),
+      commandTimeoutMs,
     },
   };
 }
