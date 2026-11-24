@@ -34,6 +34,12 @@ src/
     redis.client.ts                RedisClient          connect / close
     redis-event.publisher.ts       RedisEventPublisher  publish (XADD)
     redis-event.subscriber.ts      RedisEventSubscriber start / onMessage / acknowledge / stop
+    redis-route.subscriber.ts      RedisRouteSubscriber 경로 소비 / PEL 회수 / ACK / stop
+  route/
+    route-event.parser.ts          envelope 및 payload 런타임 검증
+    route-state.store.ts           Redis 최신 관측 상태 / 완료 영수증 (Lua)
+    route-message.service.ts       버전 판단 / 전송 / 완료 기록 조정
+    route-message.sender.ts        대상 차량 경로 메시지 emit
 ```
 
 의존 방향: `WsModule → LocationModule → MessagingModule → AlertModule → SessionModule`.
@@ -49,6 +55,7 @@ Gateway와 Sender는 구현체가 아니라 `SessionRegistry` / `EventPublisher`
 | C→S | `location.update` (ack) | `{ vehicleId, latitude, longitude, speedMps, headingDegrees, measuredAt, sequence, laneIndex?, laneCount? }` |
 | S→C | ack 응답 | `{ status: 'ACCEPTED' \| 'REJECTED', sequence, reason? }` |
 | S→C | `yield.alert` | `{ type: 'YIELD_ALERT_ISSUED', alertId, alertVersion, expiresAt, details? }` |
+| S→C | `emergency.route.updated` | `{ type: 'EMERGENCY_ROUTE_UPDATED', dispatchId, eventId, routeVersion, details: { destination, waypoints, congestedSegments, estimatedTravelSeconds } }` |
 
 `laneIndex`는 진행방향 기준 가장 오른쪽이 0이며, 실제 GPS 소스에서는 생략된다
 (`@evacs/client-core`의 `VehicleLocation` 계약과 동일).
@@ -60,6 +67,9 @@ Gateway와 Sender는 구현체가 아니라 `SessionRegistry` / `EventPublisher`
 | 위치 이벤트 발행 | `evacs:stream:location-updated` | `XADD MAXLEN ~ 10000 ... eventId <id> vehicleId <id> payload <json>` |
 | 차량별 최신 위치 | `evacs:vehicle:location` | `HSET <key> <vehicleId> <json>` — `occurredAt`이 더 새로울 때만 갱신 |
 | 양보 알림 수신 | `evacs:stream:yield-alert` | 그룹 `ws-server`로 `XREADGROUP` → 처리 후 `XACK` |
+| 경로 업데이트 수신 | `stream:evacs_route:update` | 그룹 `ws-gateway-route`, `eventKey` + `event` envelope, `XREADGROUP`/`XAUTOCLAIM` → 완료 후 `XACK` |
+| dispatch별 경로 상태 | `evacs:route:state` | hash: dispatchId → 최신 관측/전달 완료 이벤트 |
+| 경로 처리 영수증 | `evacs:route:receipt` | hash: eventKey → SENT / STALE / CONFLICT |
 
 위치 보고는 스트림 추가와 스냅샷 해시 갱신을 파이프라인으로 묶어 1왕복에 처리한다.
 스트림은 "무슨 일이 있었나"를 소비자에게 밀어 주는 이벤트 로그이고, 해시는 "지금 어디 있나"를
@@ -93,6 +103,31 @@ redis-cli -p 63790 XADD evacs:stream:yield-alert '*' payload \
   '{"alertId":"a1","alertVersion":1,"vehicleId":"CAR_001","issuedAt":"2026-11-09T01:00:00Z","expiresAt":"2026-11-09T01:00:30Z"}'
 ```
 
+## 경로 업데이트 소비
+
+`gateway-route-stream-consumer-guide.md`의 전용 Stream 계약을 사용한다. 평면 `payload`나
+혼합 알림 스트림 `stream:alert:event`를 경로 입력으로 사용하지 않는다. 기본 자동 시작은
+비활성화이며, 연동 준비 후 `EVACS_ROUTE_UPDATE_AUTOSTART=true`로 켠다.
+
+- 최초 그룹은 `$ MKSTREAM`으로 생성하므로 기존 보관 이벤트는 재생하지 않는다. 이미 존재하는 그룹의 PEL은 복구한다.
+- `eventKey === event.eventId`를 검증하고 eventKey로 중복을 제거한다. Redis entry ID는 ACK/로그 전용이다.
+- dispatch별 최신 관측 버전보다 낮은 버전은 전송하지 않는다. 같은 버전의 다른 eventKey는 충돌로 기록/ACK하며 먼저 관측한 이벤트를 유지한다.
+- 최신 관측 상태와 전달 완료 상태를 분리한다. 상태 저장 후 전송에 실패해도 동일 eventKey 재시도는 계속 전달을 시도한다.
+- 소켓 emit 성공 → Lua로 완료 상태/영수증 저장 → XACK 순서다. emit 이후 저장 실패 시 중복 전송은 가능하다. 클라이언트 실제 수신을 보장하지 않는다.
+- 세션 없음/소켓 비활성/Redis 오류/emit 예외는 ACK하지 않는다. 손상 메시지와 미지원 스키마는 로그 후 ACK한다. 알림의 NO_SESSION 폐기 정책과 다르다.
+- 경로 전용 명령/블로킹 연결을 사용한다. 명령은 준비 대기와 응답 대기를 각각 COMMAND_TIMEOUT_MS 이내로 제한하고, 오프라인 쓰기 큐/미완료 명령 자동 재전송을 끈다.
+- 회수는 XAUTOCLAIM 한 페이지(COUNT 10)와 신규 읽기를 교차 수행하며 커서를 유지한다. Redis 6.2+가 필요하며 지원하지 않으면 경로 소비 시작을 실패시킨다.
+- 상태는 `latest`/`completed`에 원본 이벤트 JSON을 문자열로 담는다(`completed` 초기값 false). Lua 재인코딩으로 버전/좌표 정밀도가 달라지지 않게 하기 위함이다.
+- 상태/영수증에 임의 TTL은 없다. dispatch 종료 및 보존 기간에 따른 정리는 별도 정책이 필요하다. 재시작 이후 유지하려면 Redis 영속화가 필요하며, 로컬 compose는 영속화를 끈 테스트용이다.
+- `XPENDING <stream> <group>`으로 적체/가장 오래된 pending을 관찰한다. 만료 계약이 없어 영구 오프라인 차량의 최신 경로는 계속 PEL에 남을 수 있다.
+
+단일 활성 Gateway만 지원한다. 소비자 그룹을 공유한다고 로컬 소켓 세션의 인스턴스 간
+라우팅이나 같은 dispatch의 동시 emit 순서가 해결되는 것은 아니다.
+
+클라이언트 연동은 별도다. `client-core`는 dispatchId/eventId 계약 및 dispatch별 버전 비교가
+필요하고, SUMO adapter는 `emergency.route.updated` 리스너를 추가해야 한다. 이 레포의
+테스트는 실제 Redis + Socket.IO 클라이언트까지 검증하며 다른 레포는 수정하지 않는다.
+
 ## 환경 변수
 
 `@nestjs/config`의 `ConfigModule`로 관리한다. 앱 시작 시 레포 루트의 `.env`를 자동으로
@@ -115,6 +150,18 @@ redis-cli -p 63790 XADD evacs:stream:yield-alert '*' payload \
 | `EVACS_CONSUMER_NAME` | `ws-<pid>` |
 | `EVACS_BLOCK_MS` | `5000` |
 | `EVACS_SUBSCRIBER_AUTOSTART` | `true` (`false`면 수동 `start()`) |
+| `EVACS_ROUTE_UPDATE_AUTOSTART` | `false` |
+| `EVACS_ROUTE_UPDATE_STREAM` | `stream:evacs_route:update` |
+| `EVACS_ROUTE_UPDATE_GROUP` | `ws-gateway-route` |
+| `EVACS_ROUTE_UPDATE_CONSUMER_NAME` | `ws-route-<hostname>-<pid>` |
+| `EVACS_ROUTE_UPDATE_BLOCK_MS` | `5000` |
+| `EVACS_ROUTE_UPDATE_CLAIM_IDLE_MS` | `30000` |
+| `EVACS_ROUTE_UPDATE_COMMAND_TIMEOUT_MS` | `5000` |
+| `EVACS_ROUTE_UPDATE_STATE_KEY` | `evacs:route:state` |
+| `EVACS_ROUTE_UPDATE_RECEIPT_KEY` | `evacs:route:receipt` |
+
+경로 시간 설정은 양의 safe integer이며 CLAIM_IDLE_MS는 COMMAND_TIMEOUT_MS보다 커야 한다.
+실제 CLAIM_IDLE_MS는 준비/저장/전송/완료를 포함한 정상 처리 최대 지연보다 충분히 크게 둔다.
 
 ## 실행
 
@@ -147,6 +194,9 @@ npm test   # 실제 Redis(기본 63790) 필요
 e2e가 검증하는 것 — 연결 수립/식별정보 누락 시 종료/중복 연결 시 이전 소켓 종료,
 유효 위치의 ACCEPTED ack과 스트림 발행, 잘못된 위치의 REJECTED와 미발행,
 알림 전달과 XACK, 세션 없는 차량 알림의 적체 없음, 만료 알림 미전송.
+추가 경로 테스트는 envelope 검증, 멱등성/버전 충돌, 전송·저장·ACK 실패 복구,
+중단 consumer PEL 회수, 큰 PEL 처리 중 신규 메시지 소비, 재시작 후 상태 유지 및 연결 분리를 검증한다.
+테스트 Redis 포트는 `REDIS_PORT=63790 npm test`처럼 명시할 수 있다.
 
 ## 알려진 제약
 
@@ -155,8 +205,6 @@ e2e가 검증하는 것 — 연결 수립/식별정보 누락 시 종료/중복 
   소유 인스턴스로 라우팅해야 한다.
 - **인증 없음.** 핸드셰이크의 `vehicleId`를 그대로 신뢰한다. 토큰 검증은 미구현.
   단, 위치 payload의 `vehicleId`는 무시하고 세션 컨텍스트 값을 쓴다.
-- **클라이언트 전송 계층 불일치.** `evacs-sumo-adapter`의 `EvacsWsTransport.ts`는 raw `ws`에
-  `{event, requestId, payload}` 봉투를 가정한 잠정 구현이다. 이 서버는 설계서대로 Socket.IO다.
-  어댑터/RN 앱을 붙이려면 `EvacsWsTransport`를 `socket.io-client` 기반으로 교체해야 한다.
-- `YIELD_ALERT_ACKNOWLEDGED`(클라이언트 수신 확인)와 `YIELD_ALERT_CLEARED` /
-  `EMERGENCY_ROUTE_UPDATED`는 설계서 범위 밖이라 미구현.
+- **경로 클라이언트 연동 미완료.** SUMO adapter는 Socket.IO 기반이지만 경로 이벤트 리스너와
+  client-core의 dispatch별 버전 처리는 별도 변경이 필요하다. 위 경로 소비 절을 참고한다.
+- `YIELD_ALERT_ACKNOWLEDGED`(클라이언트 수신 확인)와 `YIELD_ALERT_CLEARED`는 미구현.
