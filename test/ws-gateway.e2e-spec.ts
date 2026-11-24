@@ -45,6 +45,7 @@ describe('WsGateway (e2e)', () => {
     process.env.EVACS_LOCATION_SNAPSHOT_KEY = LOCATION_SNAPSHOT;
     process.env.EVACS_ALERT_GROUP = ALERT_GROUP;
     process.env.EVACS_BLOCK_MS = '200';
+    process.env.EVACS_ROUTE_UPDATE_AUTOSTART = 'false';
 
     redis = new Redis({ host: '127.0.0.1', port: REDIS_PORT });
     await redis.del(ALERT_STREAM, LOCATION_STREAM, LOCATION_SNAPSHOT);
