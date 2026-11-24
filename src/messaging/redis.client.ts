@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 import Redis, { type ChainableCommander } from 'ioredis';
 
 export interface RedisConfig {
@@ -68,10 +68,12 @@ export interface SnapshotPipeline extends ChainableCommander {
  * 같은 연결을 쓰면 블로킹 중 publish가 전부 밀린다.
  */
 @Injectable()
-export class RedisClient implements OnModuleDestroy {
+export class RedisClient implements OnApplicationShutdown {
   private readonly logger = new Logger(RedisClient.name);
   private command?: RedisWithSnapshotCommands;
   private blocking?: RedisWithSnapshotCommands;
+  private routeCommands?: RedisWithSnapshotCommands;
+  private routeBlocking?: RedisWithSnapshotCommands;
 
   constructor(@Inject(REDIS_CONFIG) public readonly config: RedisConfig) {}
 
@@ -87,7 +89,38 @@ export class RedisClient implements OnModuleDestroy {
     return this.blocking;
   }
 
-  private create(role: string): RedisWithSnapshotCommands {
+  /** Route commands fail within a bounded interval; never queue offline writes. */
+  async connectRouteCommands(timeoutMs: number): Promise<RedisWithSnapshotCommands> {
+    if (!this.routeCommands) this.routeCommands = this.create('route-command', timeoutMs);
+    const client = this.routeCommands;
+    if (client.status !== 'ready') {
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+          clearTimeout(timer);
+          client.off('ready', ready);
+          client.off('error', failed);
+        };
+        const ready = () => { cleanup(); resolve(); };
+        const failed = (error: Error) => { cleanup(); reject(error); };
+        const timer = setTimeout(() => failed(new Error('route Redis ready timeout')), timeoutMs);
+        client.once('ready', ready);
+        client.once('error', failed);
+      });
+    }
+    return client;
+  }
+
+  connectRouteBlocking(): Redis {
+    if (!this.routeBlocking) this.routeBlocking = this.create('route-blocking');
+    return this.routeBlocking;
+  }
+
+  disconnectRouteBlocking(): void {
+    this.routeBlocking?.disconnect();
+    this.routeBlocking = undefined;
+  }
+
+  private create(role: string, timeoutMs?: number): RedisWithSnapshotCommands {
     const client = new Redis({
       host: this.config.host,
       port: this.config.port,
@@ -96,6 +129,13 @@ export class RedisClient implements OnModuleDestroy {
       lazyConnect: false,
       maxRetriesPerRequest: null,
       enableReadyCheck: true,
+      ...(timeoutMs === undefined ? {} : {
+        commandTimeout: timeoutMs,
+        connectTimeout: timeoutMs,
+        maxRetriesPerRequest: 1,
+        enableOfflineQueue: false,
+        autoResendUnfulfilledCommands: false,
+      }),
     });
     // 스크립트는 EVALSHA로 캐시되고, NOSCRIPT가 나면 ioredis가 자동으로 재등록한다.
     client.defineCommand('hsetIfNewer', { numberOfKeys: 1, lua: HSET_IF_NEWER_LUA });
@@ -104,12 +144,15 @@ export class RedisClient implements OnModuleDestroy {
   }
 
   async close(): Promise<void> {
+    this.disconnectRouteBlocking();
+    this.routeCommands?.disconnect();
+    this.routeCommands = undefined;
     await Promise.allSettled([this.command?.quit(), this.blocking?.quit()]);
     this.command = undefined;
     this.blocking = undefined;
   }
 
-  async onModuleDestroy(): Promise<void> {
+  async onApplicationShutdown(): Promise<void> {
     await this.close();
   }
 }
