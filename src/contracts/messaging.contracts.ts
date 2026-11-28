@@ -1,5 +1,5 @@
 import type { LocationUpdatedEvent } from './location.contracts';
-import type { YieldAlertEvent } from './alert.contracts';
+import type { AlertStreamEvent } from './alert.contracts';
 
 export interface PublishReceipt {
   messageId: string;
@@ -14,10 +14,10 @@ export interface EventPublisher {
   publish(event: LocationUpdatedEvent): Promise<PublishReceipt>;
 }
 
-/** 브로커로부터 양보 알림 이벤트를 수신한다. */
+/** 브로커로부터 알림 스트림 이벤트를 수신한다. */
 export interface EventSubscriber {
   start(): Promise<void>;
-  onMessage(event: YieldAlertEvent): Promise<void>;
+  onMessage(event: AlertStreamEvent): Promise<void>;
   acknowledge(deliveryId: string): Promise<void>;
   stop(): Promise<void>;
 }
