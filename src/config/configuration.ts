@@ -90,8 +90,7 @@ export function configuration(): AppConfig {
       locationStream: str(env.EVACS_LOCATION_STREAM, 'evacs:stream:location-updated'),
       locationSnapshotKey: str(env.EVACS_LOCATION_SNAPSHOT_KEY, 'evacs:vehicle:location'),
       locationStreamMaxLen: int(env.EVACS_LOCATION_STREAM_MAXLEN, 10000),
-      // Emergency Worker의 `ALERT_STREAM` 기본값과 같아야 한다(SoT: Emergency-Worker).
-      alertStream: str(env.EVACS_ALERT_STREAM, 'stream:alert:event'),
+      alertStream: str(env.EVACS_ALERT_STREAM, 'evacs:stream:yield-alert'),
       alertGroup: str(env.EVACS_ALERT_GROUP, 'ws-server'),
       // 인스턴스마다 유일해야 한다. 비워 두면 pid로 생성한다.
       consumerName: str(env.EVACS_CONSUMER_NAME, `ws-${process.pid}`),

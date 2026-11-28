@@ -1,19 +1,15 @@
-/** 알림 스트림(`stream:alert:event`) 계약. SoT는 Emergency-Worker의 `src/domain/contracts.ts`다. */
+/** 알림 스트림(`evacs:stream:yield-alert`) 계약. */
 
-/**
- * Emergency Worker가 발행하는 이벤트 타입. 이 세 가지가 한 스트림으로 들어온다.
- * 이름은 Worker의 `YIELD_ALERT_REQUESTED` / `YIELD_ALERT_CLEAR_REQUESTED` /
- * `ROUTE_UPDATE_REQUESTED` 상수와 1:1이다 — Gateway가 이름을 바꿔 부르면 해제가 유실된다.
- */
+/** Alert Worker가 발행하는 이벤트 타입. 이 세 가지가 한 스트림으로 들어온다. */
 export type AlertEventType =
-  | 'YIELD_ALERT_REQUESTED'
-  | 'YIELD_ALERT_CLEAR_REQUESTED'
-  | 'ROUTE_UPDATE_REQUESTED';
+  | 'YIELD_ALERT_ISSUED'
+  | 'YIELD_ALERT_CLEARED'
+  | 'EMERGENCY_ROUTE_UPDATED';
 
 export const ALERT_EVENT_TYPES: readonly AlertEventType[] = [
-  'YIELD_ALERT_REQUESTED',
-  'YIELD_ALERT_CLEAR_REQUESTED',
-  'ROUTE_UPDATE_REQUESTED',
+  'YIELD_ALERT_ISSUED',
+  'YIELD_ALERT_CLEARED',
+  'EMERGENCY_ROUTE_UPDATED',
 ];
 
 /** 지원하는 Envelope 스키마 버전. 다른 버전은 로그 후 ACK한다. */
@@ -42,7 +38,7 @@ export interface AlertClientMessage extends Record<string, unknown> {
 export interface AlertStreamEvent {
   /** 업무 멱등성 키. Redis entry id는 ACK/로그 전용이다. */
   eventKey: string;
-  /** 알림을 받을 차량. `payload.targetVehicleId`. */
+  /** 알림을 받을 차량. `payload.targetVehicleId`(없으면 `payload.vehicleId`). */
   targetVehicleId: string;
   envelope: AlertEventEnvelope;
   message: AlertClientMessage;
@@ -57,7 +53,8 @@ export type DeliveryStatus =
   | 'SENT_TO_SOCKET'
   | 'NO_SESSION'
   | 'SOCKET_CLOSED'
-  | 'INVALID_EVENT';
+  | 'INVALID_EVENT'
+  | 'EXPIRED';
 
 export interface DeliveryResult {
   status: DeliveryStatus;

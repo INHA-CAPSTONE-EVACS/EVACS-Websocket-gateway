@@ -1,29 +1,29 @@
 import { parseAlertEvent } from '../src/alert/alert-event.parser';
 
-// Worker의 `decisionEventKey`: {dispatchId}:{decisionVersion}:{eventType}:{targetVehicleId}
-const EVENT_KEY = 'DSP-001:1:YIELD_ALERT_REQUESTED:VEH-001';
+const EVENT_KEY = 'DSP-001:ALT-001:1:YIELD_ALERT_ISSUED:VEH-001';
 
-/** Emergency Worker `YieldAlertRequestedPayload` 그대로. */
 const payload = {
-  alertId: 'yield-abc123',
+  alertId: 'ALT-001',
+  alertVersion: 1,
   emergencyId: 'EMG-001',
   dispatchId: 'DSP-001',
-  emergencyVehicleId: 'AMB-001',
+  vehicleId: 'VEH-001',
   targetVehicleId: 'VEH-001',
+  emergencyVehicleId: 'AMB-001',
   approachDirection: 'REAR',
   estimatedArrivalSeconds: 15,
   recommendedAction: 'YIELD_WHEN_SAFE',
-  reason: 'SAME_ROUTE_AHEAD',
-  decisionVersion: 1,
+  message: '후방에서 긴급차량이 접근하고 있습니다. 안전한 상황에서 양보해 주세요.',
   expiresAt: '2026-11-24T09:30:20.000Z',
+  issuedAt: '2026-11-24T09:30:00.000Z',
 };
 
 const envelope = (overrides: Record<string, unknown> = {}) => ({
-  eventId: EVENT_KEY,
-  eventType: 'YIELD_ALERT_REQUESTED',
+  eventId: 'evt-dsp001-alt001-v1',
+  eventType: 'YIELD_ALERT_ISSUED',
   schemaVersion: 1,
   occurredAt: '2026-11-24T09:30:00.000Z',
-  producer: 'emergency-worker',
+  producer: 'alert-worker',
   payload,
   ...overrides,
 });
@@ -44,26 +44,25 @@ describe('parseAlertEvent', () => {
       targetVehicleId: 'VEH-001',
       deliveryId: '1-0',
     });
-    // payload를 그대로 펼치고 type만 덧붙인다.
-    expect(result.event?.message).toEqual({ ...payload, type: 'YIELD_ALERT_REQUESTED' });
+    // payload를 그대로 펼치고 type만 덧붙인다(안내 문구 포함).
+    expect(result.event?.message).toEqual({ ...payload, type: 'YIELD_ALERT_ISSUED' });
   });
 
   it('세 가지 이벤트 타입을 모두 받는다', () => {
-    for (const eventType of ['YIELD_ALERT_REQUESTED', 'YIELD_ALERT_CLEAR_REQUESTED', 'ROUTE_UPDATE_REQUESTED']) {
+    for (const eventType of ['YIELD_ALERT_ISSUED', 'YIELD_ALERT_CLEARED', 'EMERGENCY_ROUTE_UPDATED']) {
       const result = parseAlertEvent('1-0', fields(envelope({ eventType })));
       expect(result.event?.message.type).toBe(eventType);
     }
   });
 
-  it('targetVehicleId가 없으면 폐기한다', () => {
+  it('payload.targetVehicleId가 없으면 vehicleId로 대체한다', () => {
     const { targetVehicleId: _drop, ...rest } = payload;
     const result = parseAlertEvent('1-0', fields(envelope({ payload: rest })));
-    expect(result.event).toBeUndefined();
-    expect(result.reason).toContain('targetVehicleId is required');
+    expect(result.event?.targetVehicleId).toBe('VEH-001');
   });
 
   it('eventId와 eventKey가 달라도 받는다', () => {
-    // Worker는 둘을 같은 값으로 쓰지만(eventId = eventKey), 동일성을 요구하지는 않는다.
+    // eventKey는 업무 키({dispatchId}:{alertId}:...), eventId는 Worker 생성 ID로 서로 다르다.
     const result = parseAlertEvent('1-0', fields(envelope({ eventId: 'evt-001' })));
     expect(result.event?.envelope.eventId).toBe('evt-001');
   });
