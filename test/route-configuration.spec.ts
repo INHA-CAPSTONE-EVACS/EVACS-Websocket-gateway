@@ -83,7 +83,7 @@ describe('route configuration', () => {
         host: '127.0.0.1', port: 6379, username: undefined, password: undefined,
         locationStream: 'evacs:stream:location-updated',
         locationSnapshotKey: 'evacs:vehicle:location', locationStreamMaxLen: 10000,
-        alertStream: 'evacs:stream:yield-alert', alertGroup: 'ws-server',
+        alertStream: 'stream:alert:event', alertGroup: 'ws-server',
         consumerName: `ws-${process.pid}`, blockMs: 5000,
       },
       subscriber: { autostart: true },

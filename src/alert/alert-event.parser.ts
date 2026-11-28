@@ -7,7 +7,7 @@ import {
 } from '../contracts/alert.contracts';
 
 /**
- * `evacs:stream:yield-alert` 엔트리를 해석한다.
+ * `stream:alert:event` 엔트리를 해석한다.
  * 필드는 `eventKey`(업무 멱등성 키) + `event`(표준 Envelope JSON) 쌍이다.
  *
  * 해석 실패/미지원 스키마는 영구 실패이므로 reason을 돌려주고, 호출자가 로그 후 ACK한다.
@@ -35,9 +35,8 @@ export function parseAlertEvent(
   if (!nonBlank(parsed.eventId)) return { reason: 'eventId must be a nonblank string' };
   if (!isObject(parsed.payload)) return { reason: 'payload must be an object' };
 
-  // 라우팅 키. 설계서의 targetVehicleId를 쓰고, 없으면 vehicleId로 대체한다(같은 값이 온다).
-  const targetVehicleId =
-    nonBlank(parsed.payload.targetVehicleId) ?? nonBlank(parsed.payload.vehicleId);
+  // 라우팅 키. Worker는 세 이벤트 모두 payload.targetVehicleId를 반드시 싣는다(SoT).
+  const targetVehicleId = nonBlank(parsed.payload.targetVehicleId);
   if (!targetVehicleId) return { reason: 'payload.targetVehicleId is required' };
 
   const envelope = parsed as unknown as AlertEventEnvelope;

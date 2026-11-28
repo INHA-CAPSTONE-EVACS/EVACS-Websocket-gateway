@@ -278,12 +278,12 @@ describe('Route Gateway (real Redis + Socket.IO)', () => {
     await subscriber.stop();
     const alert = waitFor<{ alertId: string }>(vehicle, 'yield.alert');
     await redis.xadd(ALERT, '*',
-      'eventKey', 'DSP-P:parallel-alert:1:YIELD_ALERT_ISSUED:AMB_1',
+      'eventKey', 'DSP-P:1:YIELD_ALERT_REQUESTED:AMB_1',
       'event', JSON.stringify({
-        eventId: 'evt-parallel-alert', eventType: 'YIELD_ALERT_ISSUED', schemaVersion: 1,
-        occurredAt: new Date().toISOString(), producer: 'alert-worker',
+        eventId: 'DSP-P:1:YIELD_ALERT_REQUESTED:AMB_1', eventType: 'YIELD_ALERT_REQUESTED', schemaVersion: 1,
+        occurredAt: new Date().toISOString(), producer: 'emergency-worker',
         payload: {
-          alertId: 'parallel-alert', alertVersion: 1, vehicleId: 'AMB_1',
+          alertId: 'parallel-alert', decisionVersion: 1,
           targetVehicleId: 'AMB_1', expiresAt: new Date(Date.now() + 30000).toISOString(),
         },
       }));
