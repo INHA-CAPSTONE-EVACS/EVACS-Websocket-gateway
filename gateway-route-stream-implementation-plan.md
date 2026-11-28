@@ -8,7 +8,7 @@
 - `stream:evacs_route:update` 전용 소비자로 `ROUTE_UPDATE_REQUESTED`를 수신한다.
 - `eventKey` 멱등성, dispatch별 `routeVersion` 역행 차단, PEL 회수를 구현한다.
 - 대상 차량에 Socket.IO 경로 메시지를 전달한 뒤 완료 상태를 저장하고 ACK한다.
-- 기존 양보 알림 소비/위치 발행 동작을 유지한다. 혼합 스트림 `stream:alert:event`는 경로 입력으로 사용하지 않는다.
+- 기존 양보 알림 소비/위치 발행 동작을 유지한다. 혼합 스트림 `evacs:stream:yield-alert`(작성 당시 명칭 `stream:alert:event`)는 경로 입력으로 사용하지 않는다.
 - DB, 신규 브로커, 클라이언트 수신 ACK, 재접속 시 경로 자동 재전송, 다중 Gateway 실시간 라우팅은 이번 범위에서 제외한다.
 - 1차 배포는 활성 Gateway 1개를 전제로 한다. 동일 그룹의 프로세스 교체 및 죽은 consumer 복구는 지원하되, 동시 활성 인스턴스의 차량 소유권 라우팅은 별도 과제다.
 

@@ -16,7 +16,7 @@
 | 전달 보장 | At-least-once. 중복 전달은 정상 동작임 |
 | 순서 보장 범위 | Redis 엔트리 순서만 보장됨. 같은 `dispatchId`의 이전 경로는 `routeVersion`으로 차단해야 함 |
 
-Worker는 양보 알림 이벤트와 함께 같은 경로 이벤트를 `stream:alert:event`에도 발행합니다. Gateway 경로 소비자는 혼합 알림 스트림이 아니라 `stream:evacs_route:update`를 읽어야 합니다.
+Worker는 양보 알림 이벤트와 함께 같은 경로 이벤트를 혼합 알림 스트림(`evacs:stream:yield-alert`, 작성 당시 명칭 `stream:alert:event`)에도 발행합니다. Gateway 경로 소비자는 혼합 알림 스트림이 아니라 `stream:evacs_route:update`를 읽어야 합니다.
 
 ## 2. Redis 엔트리 형식
 

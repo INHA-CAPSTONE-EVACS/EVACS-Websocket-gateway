@@ -2,7 +2,7 @@
 
 `ws-server.pdf`(상세설계서 2.4 WebSocket Gateway)의 NestJS 구현.
 차량 클라이언트와의 실시간 연결을 유지하고, 위치 이벤트를 메시지 브로커로 발행하며,
-브로커에서 받은 양보 알림을 대상 차량으로 전송한다.
+브로커에서 받은 알림 이벤트(양보 발령/해제, 긴급차량 경로 업데이트)를 대상 차량으로 전송한다.
 
 ## 스택
 
@@ -54,8 +54,9 @@ Gateway와 Sender는 구현체가 아니라 `SessionRegistry` / `EventPublisher`
 | S→C | `connection.ready` | `{ vehicleId, vehicleType, connectedAt }` |
 | C→S | `location.update` (ack) | `{ vehicleId, latitude, longitude, speedMps, headingDegrees, measuredAt, sequence, laneIndex?, laneCount? }` |
 | S→C | ack 응답 | `{ status: 'ACCEPTED' \| 'REJECTED', sequence, reason? }` |
-| S→C | `yield.alert` | `{ type: 'YIELD_ALERT_ISSUED', alertId, alertVersion, expiresAt, details? }` |
-| S→C | `emergency.route.updated` | `{ type: 'EMERGENCY_ROUTE_UPDATED', dispatchId, eventId, routeVersion, details: { destination, waypoints, congestedSegments, estimatedTravelSeconds } }` |
+| S→C | `yield.alert` | Worker가 만든 `YIELD_ALERT_ISSUED` 메시지 원문 |
+| S→C | `yield.alert.cleared` | Worker가 만든 `YIELD_ALERT_CLEARED` 메시지 원문 |
+| S→C | `emergency.route.updated` | Worker가 만든 `EMERGENCY_ROUTE_UPDATED` 메시지 원문 (경로 전용 스트림 소비자는 `{ type, dispatchId, eventId, routeVersion, details }` 형태로 보낸다) |
 
 `laneIndex`는 진행방향 기준 가장 오른쪽이 0이며, 실제 GPS 소스에서는 생략된다
 (`@evacs/client-core`의 `VehicleLocation` 계약과 동일).
@@ -66,7 +67,7 @@ Gateway와 Sender는 구현체가 아니라 `SessionRegistry` / `EventPublisher`
 |---|---|---|
 | 위치 이벤트 발행 | `evacs:stream:location-updated` | `XADD MAXLEN ~ 10000 ... eventId <id> vehicleId <id> payload <json>` |
 | 차량별 최신 위치 | `evacs:vehicle:location` | `HSET <key> <vehicleId> <json>` — `occurredAt`이 더 새로울 때만 갱신 |
-| 양보 알림 수신 | `evacs:stream:yield-alert` | 그룹 `ws-server`로 `XREADGROUP` → 처리 후 `XACK` |
+| 알림 이벤트 수신 | `evacs:stream:yield-alert` | 그룹 `ws-server`, `eventKey` + `event` envelope, `XREADGROUP` → 처리 후 `XACK` |
 | 경로 업데이트 수신 | `stream:evacs_route:update` | 그룹 `ws-gateway-route`, `eventKey` + `event` envelope, `XREADGROUP`/`XAUTOCLAIM` → 완료 후 `XACK` |
 | dispatch별 경로 상태 | `evacs:route:state` | hash: dispatchId → 최신 관측/전달 완료 이벤트 |
 | 경로 처리 영수증 | `evacs:route:receipt` | hash: eventKey → SENT / STALE / CONFLICT |
@@ -99,14 +100,37 @@ Pub/Sub이 아니라 소비자 그룹을 쓰는 이유는 ack이 필요해서다
 알림 발행 예시:
 
 ```sh
-redis-cli -p 63790 XADD evacs:stream:yield-alert '*' payload \
-  '{"alertId":"a1","alertVersion":1,"vehicleId":"CAR_001","issuedAt":"2026-11-09T01:00:00Z","expiresAt":"2026-11-09T01:00:30Z"}'
+redis-cli -p 6401 XADD evacs:stream:yield-alert '*' \
+  eventKey "DSP-001:ALT-001:1:YIELD_ALERT_ISSUED:CAR_001" \
+  event '{"eventId":"evt-dsp001-alt001-v1","eventType":"YIELD_ALERT_ISSUED","schemaVersion":1,"occurredAt":"2026-11-24T09:30:00.000Z","producer":"alert-worker","payload":{"alertId":"ALT-001","alertVersion":1,"dispatchId":"DSP-001","vehicleId":"CAR_001","targetVehicleId":"CAR_001","approachDirection":"REAR","recommendedAction":"YIELD_WHEN_SAFE","message":"후방에서 긴급차량이 접근하고 있습니다. 안전한 상황에서 양보해 주세요.","expiresAt":"2026-11-24T09:30:20.000Z"}}'
 ```
+
+## 알림 이벤트 소비 (`evacs:stream:yield-alert`)
+
+Alert Worker가 세 가지 이벤트를 **이 스트림 하나로** 발행하고 Gateway가 소비한다.
+`YIELD_ALERT_ISSUED` / `YIELD_ALERT_CLEARED` / `EMERGENCY_ROUTE_UPDATED`.
+
+- 엔트리 필드는 `eventKey`(업무 멱등성 키 `{dispatchId}:{alertId}:{version}:{eventType}:{targetVehicleId}`)와
+  `event`(표준 Envelope JSON) 쌍이다. Redis entry ID는 ACK/로그 전용이다.
+- Envelope은 `{eventId, eventType, schemaVersion, occurredAt, producer, payload}`다.
+  `eventType`으로 소켓 이벤트를 고르고, `schemaVersion`이 1이 아니면 로그 후 ACK한다.
+  `eventKey`와 `eventId`는 서로 다른 값이므로 같은지 검사하지 않는다(경로 전용 스트림과 다르다).
+- 클라이언트로는 `{ type: eventType, ...payload }`를 보낸다. **payload 필드를 골라 재조립하지
+  않는다** — 한국어 안내 문구(`message`), `approachDirection`, `recommendedAction`, `reason`은
+  Worker가 만든다. Gateway가 고르면 Worker가 필드를 추가할 때마다 조용히 유실된다.
+- 라우팅 키는 `payload.targetVehicleId`, 없으면 `payload.vehicleId`다. 둘 다 없으면 폐기한다.
+- `expiresAt`은 `YIELD_ALERT_ISSUED`에만 있다. 있고 이미 지났으면 전송하지 않고 ACK한다
+  (`EXPIRED`) — 지난 알림을 운전자에게 띄우는 것이 더 위험하다.
+- ACK 정책: 전송 성공과 영구 실패(`NO_SESSION`, `EXPIRED`, `INVALID_EVENT`, 해석 불가)는 ACK,
+  `SOCKET_CLOSED`와 예외만 ACK 보류로 재전달한다.
+- `eventKey` 기반 중복 제거는 하지 않는다. 재전달 시 같은 알림이 다시 갈 수 있고(at-least-once),
+  `EMERGENCY_ROUTE_UPDATED`에도 dispatch별 `routeVersion` 역행 차단이 없다 — 그 가드는 아래
+  경로 전용 스트림 소비자에만 있다.
 
 ## 경로 업데이트 소비
 
 `gateway-route-stream-consumer-guide.md`의 전용 Stream 계약을 사용한다. 평면 `payload`나
-혼합 알림 스트림 `stream:alert:event`를 경로 입력으로 사용하지 않는다. 기본 자동 시작은
+혼합 알림 스트림 `evacs:stream:yield-alert`를 경로 입력으로 사용하지 않는다. 기본 자동 시작은
 비활성화이며, 연동 준비 후 `EVACS_ROUTE_UPDATE_AUTOSTART=true`로 켠다.
 
 - 최초 그룹은 `$ MKSTREAM`으로 생성하므로 기존 보관 이벤트는 재생하지 않는다. 이미 존재하는 그룹의 PEL은 복구한다.
@@ -193,7 +217,8 @@ npm test   # 실제 Redis(기본 63790) 필요
 
 e2e가 검증하는 것 — 연결 수립/식별정보 누락 시 종료/중복 연결 시 이전 소켓 종료,
 유효 위치의 ACCEPTED ack과 스트림 발행, 잘못된 위치의 REJECTED와 미발행,
-알림 전달과 XACK, 세션 없는 차량 알림의 적체 없음, 만료 알림 미전송.
+알림 전달과 XACK, 세션 없는 차량 알림의 적체 없음, 만료 알림 미전송,
+세 이벤트 타입이 각자의 소켓 이벤트로 전달되는 것과 해석 불가 엔트리의 ACK.
 추가 경로 테스트는 envelope 검증, 멱등성/버전 충돌, 전송·저장·ACK 실패 복구,
 중단 consumer PEL 회수, 큰 PEL 처리 중 신규 메시지 소비, 재시작 후 상태 유지 및 연결 분리를 검증한다.
 테스트 Redis 포트는 `REDIS_PORT=63790 npm test`처럼 명시할 수 있다.
@@ -207,4 +232,4 @@ e2e가 검증하는 것 — 연결 수립/식별정보 누락 시 종료/중복 
   단, 위치 payload의 `vehicleId`는 무시하고 세션 컨텍스트 값을 쓴다.
 - **경로 클라이언트 연동 미완료.** SUMO adapter는 Socket.IO 기반이지만 경로 이벤트 리스너와
   client-core의 dispatch별 버전 처리는 별도 변경이 필요하다. 위 경로 소비 절을 참고한다.
-- `YIELD_ALERT_ACKNOWLEDGED`(클라이언트 수신 확인)와 `YIELD_ALERT_CLEARED`는 미구현.
+- `YIELD_ALERT_ACKNOWLEDGED`(클라이언트 수신 확인)는 미구현.
