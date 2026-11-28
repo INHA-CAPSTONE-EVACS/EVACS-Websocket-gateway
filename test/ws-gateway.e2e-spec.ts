@@ -15,7 +15,16 @@ const ALERT_GROUP = 'ws-server-test';
 
 jest.setTimeout(30000);
 
-function waitFor<T>(socket: ClientSocket, event: string, timeoutMs = 5000): Promise<T> {
+async function until(predicate: () => Promise<boolean>, timeoutMs = 10000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (await predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error('condition not reached');
+}
+
+function waitFor<T>(socket: ClientSocket, event: string, timeoutMs = 10000): Promise<T> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`timeout waiting for ${event}`)), timeoutMs);
     socket.once(event, (payload: T) => {
@@ -199,45 +208,123 @@ describe('WsGateway (e2e)', () => {
     });
   });
 
-  describe('알람 발송', () => {
-    const publishAlert = async (vehicleId: string, overrides: Record<string, unknown> = {}) => {
+  describe('알림 발송', () => {
+    let sequence = 0;
+
+    const publishEvent = async (eventType: string, payload: Record<string, unknown>) => {
+      sequence += 1;
+      const eventKey = `DSP-001:ALT-${sequence}:1:${eventType}:${String(payload.targetVehicleId)}`;
       const event = {
-        alertId: `alert-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-        alertVersion: 1,
-        vehicleId,
-        emergencyVehicleId: 'EVACS_EMG_001',
-        issuedAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 30000).toISOString(),
-        details: { reason: 'EMERGENCY_APPROACHING' },
-        ...overrides,
+        eventId: `evt-${sequence}`,
+        eventType,
+        schemaVersion: 1,
+        occurredAt: new Date().toISOString(),
+        producer: 'alert-worker',
+        payload,
       };
-      await redis.xadd(ALERT_STREAM, '*', 'payload', JSON.stringify(event));
-      return event;
+      await redis.xadd(ALERT_STREAM, '*', 'eventKey', eventKey, 'event', JSON.stringify(event));
+      return { eventKey, event, message: { ...payload, type: eventType } };
     };
+
+    const yieldPayload = (targetVehicleId: string, overrides: Record<string, unknown> = {}) => ({
+      alertId: 'ALT-001',
+      alertVersion: 1,
+      emergencyId: 'EMG-001',
+      dispatchId: 'DSP-001',
+      vehicleId: targetVehicleId,
+      targetVehicleId,
+      emergencyVehicleId: 'AMB-001',
+      approachDirection: 'REAR',
+      estimatedArrivalSeconds: 15,
+      recommendedAction: 'YIELD_WHEN_SAFE',
+      message: '후방에서 긴급차량이 접근하고 있습니다. 안전한 상황에서 양보해 주세요.',
+      expiresAt: new Date(Date.now() + 30000).toISOString(),
+      issuedAt: new Date().toISOString(),
+      ...overrides,
+    });
 
     const pendingCount = async (): Promise<number> => {
       const summary = (await redis.xpending(ALERT_STREAM, ALERT_GROUP)) as [number, ...unknown[]];
       return Number(summary[0] ?? 0);
     };
 
-    it('브로커 이벤트가 대상 차량에게 yield.alert로 전달되고 ack된다', async () => {
+    it('YIELD_ALERT_ISSUED가 대상 차량에게 yield.alert로 전달되고 ack된다', async () => {
       const socket = await connect({ vehicleId: 'CAR_ALERT', vehicleType: 'general' });
       await waitFor(socket, 'connection.ready');
 
       const received = waitFor<{ type: string; alertId: string }>(socket, 'yield.alert');
-      const event = await publishAlert('CAR_ALERT');
-      const message = await received;
+      const published = await publishEvent('YIELD_ALERT_ISSUED', yieldPayload('CAR_ALERT'));
 
-      expect(message).toMatchObject({ type: 'YIELD_ALERT_ISSUED', alertId: event.alertId, alertVersion: 1 });
-      await new Promise(resolve => setTimeout(resolve, 300));
-      expect(await pendingCount()).toBe(0);
+      // payload를 그대로 펼치고 type만 덧붙인다(Worker가 만든 안내 문구 포함).
+      expect(await received).toEqual(published.message);
+      await until(async () => (await pendingCount()) === 0);
+      socket.close();
+    });
+
+    it('YIELD_ALERT_CLEARED는 yield.alert.cleared로 전달된다', async () => {
+      const socket = await connect({ vehicleId: 'CAR_CLEAR', vehicleType: 'general' });
+      await waitFor(socket, 'connection.ready');
+
+      const received = waitFor<{ type: string; reason: string }>(socket, 'yield.alert.cleared');
+      const published = await publishEvent('YIELD_ALERT_CLEARED', {
+        alertId: 'ALT-001',
+        dispatchId: 'DSP-001',
+        vehicleId: 'CAR_CLEAR',
+        targetVehicleId: 'CAR_CLEAR',
+        reason: 'EMERGENCY_PASSED',
+      });
+
+      expect(await received).toEqual(published.message);
+      await until(async () => (await pendingCount()) === 0);
+      socket.close();
+    });
+
+    it('EMERGENCY_ROUTE_UPDATED는 emergency.route.updated로 전달된다', async () => {
+      const socket = await connect({ vehicleId: 'CAR_ROUTE', vehicleType: 'general' });
+      await waitFor(socket, 'connection.ready');
+
+      const received = waitFor<{ routeVersion: number }>(socket, 'emergency.route.updated');
+      const published = await publishEvent('EMERGENCY_ROUTE_UPDATED', {
+        dispatchId: 'DSP-001',
+        vehicleId: 'CAR_ROUTE',
+        targetVehicleId: 'CAR_ROUTE',
+        routeVersion: 2,
+        destination: { latitude: 37.5665, longitude: 126.978 },
+        waypoints: [{ latitude: 37.565, longitude: 126.977 }],
+        congestedSegments: ['seg-01'],
+        estimatedTravelSeconds: 120,
+      });
+
+      expect(await received).toEqual(published.message);
+      await until(async () => (await pendingCount()) === 0);
+      socket.close();
+    });
+
+    it('payload에 vehicleId만 있어도 그 차량으로 전달된다', async () => {
+      const socket = await connect({ vehicleId: 'CAR_LEGACY', vehicleType: 'general' });
+      await waitFor(socket, 'connection.ready');
+
+      const received = waitFor<{ alertId: string }>(socket, 'yield.alert');
+      const { targetVehicleId: _drop, ...payload } = yieldPayload('CAR_LEGACY');
+      await publishEvent('YIELD_ALERT_ISSUED', payload);
+
+      expect(await received).toMatchObject({ type: 'YIELD_ALERT_ISSUED', vehicleId: 'CAR_LEGACY' });
       socket.close();
     });
 
     it('세션이 없는 차량의 알림은 전달되지 않지만 ack되어 적체되지 않는다', async () => {
-      await publishAlert('CAR_OFFLINE');
-      await new Promise(resolve => setTimeout(resolve, 600));
-      expect(await pendingCount()).toBe(0);
+      await publishEvent('YIELD_ALERT_ISSUED', yieldPayload('CAR_OFFLINE'));
+      await until(async () => (await pendingCount()) === 0);
+    });
+
+    it('해석할 수 없는 엔트리는 ack되어 적체되지 않는다', async () => {
+      await redis.xadd(ALERT_STREAM, '*', 'eventKey', 'k1', 'event', '{not json');
+      await redis.xadd(ALERT_STREAM, '*', 'event', JSON.stringify({ eventType: 'X' }));
+      await redis.xadd(ALERT_STREAM, '*', 'eventKey', 'k2', 'event', JSON.stringify({
+        eventId: 'evt-x', eventType: 'YIELD_ALERT_ISSUED', schemaVersion: 2,
+        occurredAt: new Date().toISOString(), producer: 'alert-worker', payload: {},
+      }));
+      await until(async () => (await pendingCount()) === 0);
     });
 
     it('만료된 알림은 클라이언트로 전송하지 않는다', async () => {
@@ -248,11 +335,14 @@ describe('WsGateway (e2e)', () => {
         delivered = true;
       });
 
-      await publishAlert('CAR_EXPIRED', { expiresAt: new Date(Date.now() - 1000).toISOString() });
+      await publishEvent(
+        'YIELD_ALERT_ISSUED',
+        yieldPayload('CAR_EXPIRED', { expiresAt: new Date(Date.now() - 1000).toISOString() }),
+      );
       await new Promise(resolve => setTimeout(resolve, 600));
 
       expect(delivered).toBe(false);
-      expect(await pendingCount()).toBe(0);
+      await until(async () => (await pendingCount()) === 0);
       socket.close();
     });
   });
