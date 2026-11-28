@@ -1,9 +1,10 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { EventSubscriber } from '../contracts/messaging.contracts';
-import type { YieldAlertEvent } from '../contracts/alert.contracts';
+import type { AlertStreamEvent } from '../contracts/alert.contracts';
 import type { AppConfig } from '../config/configuration';
 import { AlertMessageService } from '../alert/alert-message.service';
+import { parseAlertEvent } from '../alert/alert-event.parser';
 import { RedisClient } from './redis.client';
 
 type StreamEntry = [id: string, fields: string[]];
@@ -67,9 +68,10 @@ export class RedisEventSubscriber implements EventSubscriber, OnApplicationBoots
         if (!response) continue;
         for (const [, entries] of response) {
           for (const [id, fields] of entries) {
-            const event = this.parse(id, fields);
+            const { event, reason } = parseAlertEvent(id, fields);
             if (!event) {
-              // 역직렬화 불가 메시지는 영구 실패다. 재전달해도 같으므로 ack하고 버린다.
+              // 해석 불가/미지원 스키마는 영구 실패다. 재전달해도 같으므로 ack하고 버린다.
+              this.logger.warn(`알림 엔트리 폐기(ack): id=${id} reason=${reason}`);
               await this.acknowledge(id);
               continue;
             }
@@ -84,34 +86,23 @@ export class RedisEventSubscriber implements EventSubscriber, OnApplicationBoots
     }
   }
 
-  private parse(deliveryId: string, fields: string[]): YieldAlertEvent | undefined {
-    const map = new Map<string, string>();
-    for (let i = 0; i + 1 < fields.length; i += 2) map.set(fields[i], fields[i + 1]);
-    const raw = map.get('payload');
-    if (!raw) {
-      this.logger.warn(`payload 필드가 없는 알림 메시지: ${deliveryId}`);
-      return undefined;
-    }
-    try {
-      return { ...(JSON.parse(raw) as Omit<YieldAlertEvent, 'deliveryId'>), deliveryId };
-    } catch {
-      this.logger.warn(`알림 payload 파싱 실패: ${deliveryId}`);
-      return undefined;
-    }
-  }
-
-  async onMessage(event: YieldAlertEvent): Promise<void> {
+  async onMessage(event: AlertStreamEvent): Promise<void> {
+    const { eventKey, targetVehicleId } = event;
     try {
       const result = await this.alertMessageService.deliver(event);
       // 전송에 성공했거나, 재시도해도 결과가 같은 영구 실패(세션 없음/만료/형식 오류)면 ack한다.
       if (result.delivered || result.status !== 'SOCKET_CLOSED') {
         await this.acknowledge(event.deliveryId);
       } else {
-        this.logger.warn(`알림 재전달 대기: alertId=${event.alertId} status=${result.status}`);
+        this.logger.warn(
+          `알림 재전달 대기: eventKey=${eventKey} vehicleId=${targetVehicleId} status=${result.status}`,
+        );
       }
     } catch (error) {
       // 일시적 장애로 보고 ack하지 않는다 → PEL에 남아 재전달된다.
-      this.logger.error(`알림 처리 예외(ack 보류): alertId=${event.alertId} ${String(error)}`);
+      this.logger.error(
+        `알림 처리 예외(ack 보류): eventKey=${eventKey} vehicleId=${targetVehicleId} ${String(error)}`,
+      );
     }
   }
 
