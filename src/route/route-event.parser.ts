@@ -56,6 +56,10 @@ export function parseRouteUpdate(
     || !payload.congestedSegments.every((segment: unknown) => typeof segment === 'string')) {
     invalid('congestedSegments must be a string array');
   }
+  if (payload.roadSegments !== undefined
+    && (!Array.isArray(payload.roadSegments) || !payload.roadSegments.every(isNonBlankString))) {
+    invalid('roadSegments must be an array of nonblank strings');
+  }
   return { eventKey, event: event as unknown as RouteUpdateEvent };
 }
 

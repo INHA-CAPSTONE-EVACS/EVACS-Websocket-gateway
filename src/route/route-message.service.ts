@@ -18,10 +18,13 @@ export class RouteMessageService {
       }
       return true;
     }
-    const { dispatchId, targetVehicleId, routeVersion, destination, waypoints, congestedSegments, estimatedTravelSeconds } = event.payload;
+    const { dispatchId, targetVehicleId, routeVersion, destination, waypoints, roadSegments, congestedSegments, estimatedTravelSeconds } = event.payload;
     if (!this.sender.send(targetVehicleId, {
       type: 'EMERGENCY_ROUTE_UPDATED', dispatchId, eventId: event.eventId, routeVersion,
-      details: { destination, waypoints, congestedSegments, estimatedTravelSeconds },
+      details: {
+        destination, waypoints, congestedSegments, estimatedTravelSeconds,
+        ...(roadSegments !== undefined ? { roadSegments } : {}),
+      },
     })) return false;
     await this.store.complete(eventKey, event);
     return true;

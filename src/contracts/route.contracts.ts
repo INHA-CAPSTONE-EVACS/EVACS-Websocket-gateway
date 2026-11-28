@@ -4,6 +4,7 @@ export interface RoutePayload {
   routeVersion: number;
   destination: { latitude: number; longitude: number };
   waypoints: Array<{ latitude: number; longitude: number }>;
+  roadSegments?: string[];
   congestedSegments: string[];
   estimatedTravelSeconds: number;
 }
@@ -24,7 +25,7 @@ export interface RouteMessage {
   routeVersion: number;
   details: Pick<
     RoutePayload,
-    'destination' | 'waypoints' | 'congestedSegments' | 'estimatedTravelSeconds'
+    'destination' | 'waypoints' | 'roadSegments' | 'congestedSegments' | 'estimatedTravelSeconds'
   >;
 }
 
