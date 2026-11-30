@@ -105,7 +105,7 @@ export function configuration(): AppConfig {
       consumerName: str(env.EVACS_ROUTE_UPDATE_CONSUMER_NAME, `ws-route-${hostname()}-${process.pid}`),
       blockMs: positiveInt(env.EVACS_ROUTE_UPDATE_BLOCK_MS, 5000),
       claimIdleMs,
-      autostart: bool(env.EVACS_ROUTE_UPDATE_AUTOSTART, false),
+      autostart: bool(env.EVACS_ROUTE_UPDATE_AUTOSTART, true),
       stateKey: str(env.EVACS_ROUTE_UPDATE_STATE_KEY, 'evacs:route:state'),
       receiptKey: str(env.EVACS_ROUTE_UPDATE_RECEIPT_KEY, 'evacs:route:receipt'),
       commandTimeoutMs,

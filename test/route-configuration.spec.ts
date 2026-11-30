@@ -12,14 +12,14 @@ describe('route configuration', () => {
     process.env = originalEnv;
   });
 
-  it('defaults to a disabled dedicated route consumer with instance identity', () => {
+  it('defaults to an enabled dedicated route consumer with instance identity', () => {
     expect(configuration()).toHaveProperty('route', {
       stream: 'stream:evacs_route:update',
       group: 'ws-gateway-route',
       consumerName: `ws-route-${hostname()}-${process.pid}`,
       blockMs: 5000,
       claimIdleMs: 30000,
-      autostart: false,
+      autostart: true,
       stateKey: 'evacs:route:state',
       receiptKey: 'evacs:route:receipt',
       commandTimeoutMs: 5000,
