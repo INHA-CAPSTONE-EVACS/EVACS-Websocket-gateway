@@ -164,6 +164,7 @@ Alert Worker가 세 가지 이벤트를 **이 스트림 하나로** 발행하고
 | 이름 | 기본값 |
 |---|---|
 | `PORT` | `8080` |
+| `LOG_LEVEL` | `log` (= `info`. `verbose`/`debug`/`log`/`warn`/`error`/`fatal`, 지정한 레벨 이상만 출력) |
 | `REDIS_HOST` / `REDIS_PORT` | `127.0.0.1` / `6379` |
 | `REDIS_USERNAME` / `REDIS_PASSWORD` | (없음) |
 | `EVACS_LOCATION_STREAM` | `evacs:stream:location-updated` |

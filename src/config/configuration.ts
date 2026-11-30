@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import type { LogLevel } from '@nestjs/common';
 
 /**
  * 환경 변수를 한곳에서 읽어 타입이 있는 설정 객체로 만든다.
@@ -38,6 +39,30 @@ function bool(value: string | undefined, fallback: boolean): boolean {
   if (raw === 'true' || raw === '1') return true;
   if (raw === 'false' || raw === '0') return false;
   throw new Error(`불리언 환경 변수에 잘못된 값: "${value}"`);
+}
+
+/**
+ * Nest 로거 레벨. `NestFactory.create()` 시점에 필요해서 ConfigService로는 읽을 수 없으므로
+ * `process.env`를 보는 유일한 곳이라는 이 파일의 규칙을 지키려고 여기에 둔다.
+ *
+ * 지정한 레벨 **이상**만 출력한다(기본 `log` = verbose·debug 끔). 위치 이벤트마다
+ * `logger.debug`가 도는 핫패스가 있어서, 기본값으로 debug를 켜 두면 초당 수백 줄이 나온다.
+ */
+const LOG_LEVELS: LogLevel[] = ['verbose', 'debug', 'log', 'warn', 'error', 'fatal'];
+
+/** 워커 레포들이 `LOG_LEVEL=info`를 쓰므로 Nest의 `log`와 같은 값으로 받아 준다. */
+const LOG_LEVEL_ALIASES: Record<string, LogLevel> = { info: 'log', trace: 'verbose' };
+
+export function resolveLogLevels(value: string | undefined = process.env.LOG_LEVEL): LogLevel[] {
+  const raw = str(value, 'log').trim().toLowerCase();
+  const level = LOG_LEVEL_ALIASES[raw] ?? (raw as LogLevel);
+  const index = LOG_LEVELS.indexOf(level);
+  if (index < 0) {
+    throw new Error(
+      `로그 레벨 환경 변수에 잘못된 값: "${value}" (가능한 값: ${LOG_LEVELS.join(', ')})`,
+    );
+  }
+  return LOG_LEVELS.slice(index);
 }
 
 export interface AppConfig {
